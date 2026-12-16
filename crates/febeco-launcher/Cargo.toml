@@ -1,0 +1,11 @@
+[package]
+name = "febeco-launcher"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+febeco-contracts = { path = "../febeco-contracts" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true

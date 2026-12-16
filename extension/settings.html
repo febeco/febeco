@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Febeco Browser — 설정 및 정보</title>
+  <link rel="icon" type="image/png" href="assets/orb_48.png" />
+  <link rel="stylesheet" href="settings.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="header">
+      <div class="brand">
+        <img src="assets/orb_128.png" alt="Febeco" class="orb" />
+        <div>
+          <h1>Febeco Browser</h1>
+          <p class="subtitle">설정 · 정보 · 통합 업데이트</p>
+        </div>
+      </div>
+      <a class="back-link" href="newtab.html">← 새 탭으로</a>
+    </header>
+
+    <section class="card" aria-labelledby="about-title">
+      <div class="card-head">
+        <h2 id="about-title">Febeco 정보 및 업데이트</h2>
+        <span id="upd-pill" class="pill">확인 대기</span>
+      </div>
+
+      <div class="meta-grid">
+        <div class="meta-item">
+          <span class="meta-label">Febeco 버전</span>
+          <strong id="febeco-ver">v0.8.9</strong>
+        </div>
+        <div class="meta-item">
+          <span class="meta-label">Chromium 엔진</span>
+          <strong id="chromium-ver">감지 중...</strong>
+        </div>
+        <div class="meta-item">
+          <span class="meta-label">업데이트 범위</span>
+          <strong>Febeco 코어 + 런타임 통합</strong>
+        </div>
+      </div>
+
+      <p id="upd-message" class="status-text">
+        업데이트를 확인하면 Febeco와 번들 Chromium 엔진의 최신 버전을 함께 검증합니다.
+      </p>
+
+      <div class="actions">
+        <button id="upd-btn" type="button" class="btn primary">업데이트 확인</button>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="privacy-title">
+      <div class="card-head">
+        <h2 id="privacy-title">품질 개선 참여 (선택)</h2>
+      </div>
+      <label class="toggle-row">
+        <div>
+          <div class="toggle-title">익명 성능 · 모드 개선 참여</div>
+          <p class="toggle-desc">
+            OS, GPU 등급, 로딩·프레임 성능 수치만 익명으로 전송합니다. 개인정보·URL·비밀번호·화면 내용은 절대 수집하지 않습니다.
+          </p>
+        </div>
+        <input id="optin-toggle" type="checkbox" class="switch" />
+      </label>
+    </section>
+
+    <section class="card" aria-labelledby="pro-title">
+      <div class="card-head">
+        <h2 id="pro-title">Febeco Pro</h2>
+        <span id="pro-pill" class="pill">Free</span>
+      </div>
+      <p class="toggle-desc">
+        Pro 라이선스를 활성화하면 이 PC의 GPU에 맞는 Pro GPU 가속(GPU 래스터·Zero-copy·하드웨어 영상 디코딩)이 자동으로 켜지고, 실시간 사이트 최적화·보안 룰이 동기화됩니다. NVIDIA GPU에서는 네이티브 가속 플러그인도 함께 사용합니다.
+      </p>
+
+      <div class="meta-grid compact">
+        <div class="meta-item">
+          <span class="meta-label">Pro GPU 가속</span>
+          <strong id="pro-gpu-status">-</strong>
+        </div>
+        <div class="meta-item">
+          <span class="meta-label">GPU</span>
+          <strong id="pro-gpu-name">-</strong>
+        </div>
+        <div class="meta-item">
+          <span class="meta-label">네이티브 플러그인</span>
+          <strong id="pro-plugin-status">-</strong>
+        </div>
+        <div class="meta-item">
+          <span class="meta-label">최적화 룰 버전</span>
+          <strong id="pro-rules-ver">-</strong>
+        </div>
+        <div class="meta-item">
+          <span class="meta-label">등록 키</span>
+          <strong id="pro-key-hint">없음</strong>
+        </div>
+      </div>
+
+      <form id="pro-form" class="pro-form" autocomplete="off">
+        <input
+          id="pro-input"
+          type="password"
+          class="text-input"
+          placeholder="Pro 라이선스 키 입력 (예: FBC-...)"
+        />
+        <button id="pro-activate-btn" type="submit" class="btn pro">인증 및 동기화</button>
+        <button id="pro-clear-btn" type="button" class="btn ghost hidden">해제</button>
+      </form>
+      <p id="pro-message" class="status-text subtle"></p>
+    </section>
+  </div>
+
+  <script src="settings.js"></script>
+</body>
+</html>

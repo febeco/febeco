@@ -1,0 +1,51 @@
+From: Febeco Thin-Fork <febeco@localhost>
+Subject: [PATCH] febeco: isolated user-data-dir constants
+
+Linux: ~/.config/febeco-browser (override FEBECO_CONFIG_HOME).
+Windows: %LOCALAPPDATA%\Febeco\Febeco Browser. Existing Chrome/Chromium
+profiles are never read or migrated.
+---
+diff --git a/chrome/common/chrome_paths_linux.cc b/chrome/common/chrome_paths_linux.cc
+index 014af53..48d0a0f 100644
+--- a/chrome/common/chrome_paths_linux.cc
++++ b/chrome/common/chrome_paths_linux.cc
+@@ -14,7 +14,7 @@ bool GetDefaultUserDataDirectory(base::FilePath* result) {
+   std::unique_ptr<base::Environment> env(base::Environment::Create());
+   base::FilePath config_dir;
+   std::string chrome_config_home_str;
+-  std::string chrome_config_home_env_var = "CHROME_CONFIG_HOME";
++  std::string chrome_config_home_env_var = "FEBECO_CONFIG_HOME";
+   if (env->GetVar(chrome_config_home_env_var, &chrome_config_home_str) &&
+       base::IsStringUTF8(chrome_config_home_str)) {
+     config_dir = base::FilePath::FromUTF8Unsafe(chrome_config_home_str);
+@@ -26,7 +26,9 @@ bool GetDefaultUserDataDirectory(base::FilePath* result) {
+ #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+   std::string data_dir_basename = "google-chrome";
+ #else
+-  std::string data_dir_basename = "chromium";
++  // Febeco: isolate profiles in ~/.config/febeco-browser so an existing
++  // Chromium/Chrome user-data-dir is never read or migrated.
++  std::string data_dir_basename = "febeco-browser";
+ #endif
+   *result = config_dir.Append(data_dir_basename + GetChannelSuffixForDataDir());
+   return true;
+diff --git a/chrome/install_static/chromium_install_modes.cc b/chrome/install_static/chromium_install_modes.cc
+index 18faa21..84fe90c 100644
+--- a/chrome/install_static/chromium_install_modes.cc
++++ b/chrome/install_static/chromium_install_modes.cc
+@@ -7,12 +7,12 @@
+ 
+ namespace install_static {
+ 
+-const wchar_t kCompanyPathName[] = L"";
++const wchar_t kCompanyPathName[] = L"Febeco";
+ 
+-const wchar_t kProductPathName[] = L"Chromium";
++const wchar_t kProductPathName[] = L"Febeco Browser";
+ 
+ const size_t kProductPathNameLength = _countof(kProductPathName) - 1;
+ 
+-const char kSafeBrowsingName[] = "chromium";
++const char kSafeBrowsingName[] = "febeco";
+ 
+ }  // namespace install_static

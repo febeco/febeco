@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/febeco-contracts",
+    "crates/febeco-hw",
+    "crates/febeco-accel",
+    "crates/febeco-proactive",
+    "crates/febeco-router",
+    "crates/febeco-launcher",
+    "crates/febeco-engine",
+    "crates/febeco-vault",
+    "crates/febeco-safety",
+    "crates/febeco-mcp",
+    "crates/febeco-daemon",
+]
+
+[workspace.package]
+version = "0.8.9"
+edition = "2021"
+
+[workspace.dependencies]
+async-trait = "0.1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "signal", "sync", "time", "fs"] }
+tokio-tungstenite = "0.26"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

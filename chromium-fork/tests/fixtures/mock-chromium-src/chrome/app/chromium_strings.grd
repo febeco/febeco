@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Mock excerpt of upstream chrome/app/chromium_strings.grd (Febeco thin-fork test fixture). -->
+<grit base_dir="." latest_public_release="0" current_release="1" output_all_resource_defines="false" source_lang_id="en">
+  <release seq="1" allow_pseudo="false">
+    <messages fallback_to_english="true">
+      <message name="IDS_PRODUCT_NAME" desc="The Chrome application name">
+        Chromium
+      </message>
+      <message name="IDS_SHORT_PRODUCT_NAME" desc="The Chrome application short name.">
+        Chromium
+      </message>
+      <message name="IDS_SXS_SHORTCUT_NAME" desc="Name for the Chrome SxS (Canary) shortcut.">
+        Chromium Canary
+      </message>
+      <message name="IDS_APP_SHORTCUTS_SUBDIR_NAME" desc="Name for the Chrome Apps Start Menu folder name.">
+        Chromium Apps
+      </message>
+    </messages>
+  </release>
+</grit>

@@ -1,0 +1,13 @@
+[package]
+name = "febeco-safety"
+version.workspace = true
+edition.workspace = true
+description = "Action Firewall: risk classification, secret masking and human approval tickets for Febeco agents"
+
+[dependencies]
+febeco-contracts = { path = "../febeco-contracts" }
+febeco-vault = { path = "../febeco-vault" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true

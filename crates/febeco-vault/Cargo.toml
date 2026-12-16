@@ -1,0 +1,11 @@
+[package]
+name = "febeco-vault"
+version.workspace = true
+edition.workspace = true
+description = "Local-first Context Vault: atomic JSON persistence, PII scrubbing, episodic memory and retention for Febeco"
+
+[dependencies]
+febeco-contracts = { path = "../febeco-contracts" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

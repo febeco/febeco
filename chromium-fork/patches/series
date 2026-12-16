@@ -1,0 +1,6 @@
+# Febeco C-2 thin-fork patch series (applied in order by scripts/apply-patches.sh)
+# One patch file name per line; '#' comments and blank lines are ignored.
+0001-febeco-branding-strings.patch
+0002-febeco-profile-constants.patch
+0003-febeco-telemetry-strip.patch
+0004-febeco-dual-pilot-hook.patch

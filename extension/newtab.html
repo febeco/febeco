@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Febeco Browser — New Tab</title>
+  <link rel="icon" type="image/png" href="assets/orb_48.png" />
+  <link rel="stylesheet" href="newtab.css" />
+</head>
+<body>
+  <div class="backdrop"></div>
+  <div class="vignette"></div>
+
+  <header class="topbar">
+    <div class="brand-pill">
+      <img src="assets/orb_48.png" alt="Febeco Orb" class="brand-orb" />
+      <span class="brand-name">febeco</span>
+    </div>
+    <a class="version-pill" href="settings.html" title="Febeco 정보, 업데이트 및 설정">v0.8.9 &middot; ⚙ 설정 · 업데이트</a>
+  </header>
+
+  <main class="center-stage">
+    <div class="logo-wrap">
+      <img src="assets/logo_banner.png" alt="Febeco Browser" class="logo-banner" />
+    </div>
+
+    <form id="search-form" class="search-box" autocomplete="off">
+      <input
+        id="search-input"
+        type="text"
+        placeholder="검색어 또는 URL을 입력하세요 (예: youtube.com, naver.com)"
+        autofocus
+      />
+      <button type="submit" class="search-btn" aria-label="Search">Go</button>
+    </form>
+
+    <nav class="quick-links" aria-label="Quick Links">
+      <a class="qlink" href="https://www.youtube.com">
+        <span class="qdot yt"></span><span>YouTube</span>
+      </a>
+      <a class="qlink" href="https://www.instagram.com">
+        <span class="qdot ig"></span><span>Instagram</span>
+      </a>
+      <a class="qlink" href="https://www.threads.net">
+        <span class="qdot th"></span><span>Threads</span>
+      </a>
+      <a class="qlink" href="https://x.com">
+        <span class="qdot x"></span><span>X</span>
+      </a>
+      <a class="qlink" href="https://www.tiktok.com">
+        <span class="qdot tt"></span><span>TikTok</span>
+      </a>
+      <a class="qlink" href="https://www.naver.com">
+        <span class="qdot nv"></span><span>Naver</span>
+      </a>
+      <a class="qlink" href="https://github.com">
+        <span class="qdot gh"></span><span>GitHub</span>
+      </a>
+      <a class="qlink" href="https://mail.google.com">
+        <span class="qdot gm"></span><span>Gmail</span>
+      </a>
+    </nav>
+  </main>
+
+  <footer class="footer">
+    <span>Hey Febeco &middot; Ultra-Light Rust + TensorRT-RTX Ready Browser</span>
+  </footer>
+
+  <script src="newtab.js"></script>
+</body>
+</html>

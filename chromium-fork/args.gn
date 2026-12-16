@@ -1,0 +1,59 @@
+# =============================================================================
+# Febeco Browser — Official C-2 Thin-Fork Chromium GN Build Arguments
+# Reference host: (Ubuntu 24.04, 28 threads, 125 GiB RAM, RTX 3080,
+#              Samsung SSD 980 PRO 1.8 TB NVMe ROTA=0 / 1.7 TB free)
+# NVMe Build Path: $HOME/nvme-builds/chromium-febeco/src/out/FebecoRelease/args.gn
+#                  (NEVER build under /data -> HDD4TB ROTA=1; Rust uses
+#                   CARGO_TARGET_DIR=$HOME/nvme-builds/cargo-target)
+# Architecture: Brave-style minimal patch overlay + Rust core (crates/*)
+# Policy: Default = 100% pure Chromium web/MV3 compatibility, zero telemetry
+# =============================================================================
+
+# --- Official Release Build & Binary Size / Debug Symbols --------------------
+is_official_build = true
+is_debug = false
+dcheck_always_on = false
+is_chrome_branded = false
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+
+# --- Linker, LTO & Host Parallelism (28 threads / 125 GiB RAM / NVMe) --------
+use_thin_lto = true
+use_lld = true
+# 125 GiB RAM comfortably supports 4 concurrent ThinLTO link jobs
+concurrent_links = 4
+# Set to 0 until a Febeco-specific PGO profile is captured
+chrome_pgo_phase = 0
+enable_precompiled_headers = false
+treat_warnings_as_errors = false
+
+# --- Telemetry-Free / Un-Googled Defaults ------------------------------------
+# Strip Google API keys and disable background Google telemetry/reporting hooks
+use_official_google_api_keys = false
+google_api_key = ""
+google_default_client_id = ""
+google_default_client_secret = ""
+enable_reporting = false
+enable_rlz = false
+enable_hangout_services_extension = false
+enable_remoting = false
+enable_mdns = false
+enable_service_discovery = false
+enable_reading_list = false
+safe_browsing_mode = 0
+# Keep fieldtrial behavior deterministic without fetching Google seed configs
+disable_fieldtrial_testing_config = true
+fieldtrial_testing_like_official_build = true
+
+# --- Web, Extension (MV3) & Hardware Media Compatibility ---------------------
+# Enable H.264 / AAC / AV1 playback parity for YouTube, Twitch & Korean portals
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+enable_widevine = true
+enable_nacl = false
+# Hardware video decode on Linux (VA-API / NVDEC bridge)
+use_vaapi = true
+
+# --- Target Platform (Linux x64 default; override target_os="win" for Win) ---
+target_cpu = "x64"

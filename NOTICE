@@ -1,0 +1,12 @@
+Febeco Browser
+Copyright 2026 The Febeco Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Febeco Pro features (GPU acceleration plugin, curated rule sets) and the
+febeco.app account/license service are separate proprietary products and are
+not part of this repository. This repository contains the open core: engine,
+launcher, MCP server, CLI, extension, skills and benchmarks.
+
+This product uses Chromium; Chromium components are governed by their own
+licenses (BSD-style and others) as distributed with the runtime.

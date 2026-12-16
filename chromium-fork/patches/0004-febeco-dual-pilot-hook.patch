@@ -1,0 +1,99 @@
+From: Febeco Thin-Fork <febeco@localhost>
+Subject: [PATCH] febeco: minimal Dual-Pilot bridge hook
+
+Adds a loopback-only bridge endpoint + Dual-Pilot theme tokens for the
+Rust core. Disabled unless --febeco-dual-pilot is passed, so the default
+New Tab Page stays 100% pure Chromium.
+---
+diff --git a/chrome/browser/febeco/BUILD.gn b/chrome/browser/febeco/BUILD.gn
+index 951b9d5..e3d2531 100644
+--- a/chrome/browser/febeco/BUILD.gn
++++ b/chrome/browser/febeco/BUILD.gn
+@@ -6,6 +6,8 @@
+ # in the Rust core (crates/*), not in Chromium C++.
+ source_set("febeco") {
+   sources = [
++    "febeco_dual_pilot_bridge.cc",
++    "febeco_dual_pilot_bridge.h",
+     "febeco_privacy_defaults.cc",
+     "febeco_privacy_defaults.h",
+   ]
+diff --git a/chrome/browser/febeco/febeco_dual_pilot_bridge.cc b/chrome/browser/febeco/febeco_dual_pilot_bridge.cc
+new file mode 100644
+index 0000000..7ef8eb1
+--- /dev/null
++++ b/chrome/browser/febeco/febeco_dual_pilot_bridge.cc
+@@ -0,0 +1,36 @@
++// Copyright 2026 Febeco
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/febeco/febeco_dual_pilot_bridge.h"
++
++#include "base/command_line.h"
++#include "base/environment.h"
++#include "base/strings/string_util.h"
++
++namespace febeco {
++
++namespace {
++constexpr char kDualPilotSwitch[] = "febeco-dual-pilot";
++constexpr char kDualPilotEndpointEnv[] = "FEBECO_DUAL_PILOT_ENDPOINT";
++}  // namespace
++
++std::string GetDualPilotEndpoint() {
++  std::string endpoint;
++  auto env = base::Environment::Create();
++  if (!env->GetVar(kDualPilotEndpointEnv, &endpoint) || endpoint.empty()) {
++    return kDefaultDualPilotEndpoint;
++  }
++  if (!base::StartsWith(endpoint, "http://127.0.0.1:") &&
++      !base::StartsWith(endpoint, "http://localhost:")) {
++    return std::string();
++  }
++  return endpoint;
++}
++
++bool IsDualPilotEnabled() {
++  return base::CommandLine::ForCurrentProcess()->HasSwitch(kDualPilotSwitch) &&
++         !GetDualPilotEndpoint().empty();
++}
++
++}  // namespace febeco
+diff --git a/chrome/browser/febeco/febeco_dual_pilot_bridge.h b/chrome/browser/febeco/febeco_dual_pilot_bridge.h
+new file mode 100644
+index 0000000..d752eed
+--- /dev/null
++++ b/chrome/browser/febeco/febeco_dual_pilot_bridge.h
+@@ -0,0 +1,31 @@
++// Copyright 2026 Febeco
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_FEBECO_FEBECO_DUAL_PILOT_BRIDGE_H_
++#define CHROME_BROWSER_FEBECO_FEBECO_DUAL_PILOT_BRIDGE_H_
++
++#include <string>
++
++namespace febeco {
++
++// Dual-Pilot theme tokens shared with the Rust core (crates/*).
++inline constexpr char kDualPilotBackground[] = "#0B0D12";
++inline constexpr char kDualPilotPrimary[] = "#3B82F6";
++inline constexpr char kDualPilotAccent[] = "#F97316";
++
++// Loopback endpoint of the Rust Dual-Pilot core. Overridable via the
++// FEBECO_DUAL_PILOT_ENDPOINT environment variable; never a remote host.
++inline constexpr char kDefaultDualPilotEndpoint[] = "http://127.0.0.1:47800";
++
++// Returns the bridge endpoint, or an empty string when the endpoint is not a
++// loopback URL (the bridge is then disabled and the NTP stays pure Chromium).
++std::string GetDualPilotEndpoint();
++
++// True when the user explicitly enabled the bridge with
++// --febeco-dual-pilot. Default is false (100% pure Chromium New Tab).
++bool IsDualPilotEnabled();
++
++}  // namespace febeco
++
++#endif  // CHROME_BROWSER_FEBECO_FEBECO_DUAL_PILOT_BRIDGE_H_

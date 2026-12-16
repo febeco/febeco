@@ -1,0 +1,14 @@
+# Exclude heavy host artifacts & git metadata from Docker build context
+.git/
+target/
+runtime/
+releases/
+bench/results/
+site/node_modules/
+site/.wrangler/
+design/
+*.log
+*.exe
+*.zip
+.DS_Store
+Thumbs.db

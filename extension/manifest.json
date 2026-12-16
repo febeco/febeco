@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "Febeco Browser Branding",
+  "version": "0.8.9",
+  "description": "Febeco Browser Aurora Orb top-left branding badge and custom New Tab experience.",
+  "icons": {
+    "48": "assets/orb_48.png",
+    "128": "assets/orb_128.png"
+  },
+  "chrome_url_overrides": {
+    "newtab": "newtab.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["collab-bridge.js"],
+      "run_at": "document_idle",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["assets/orb_48.png", "assets/orb_128.png", "assets/logo_banner.png"],
+      "matches": ["http://*/*", "https://*/*"]
+    }
+  ]
+}

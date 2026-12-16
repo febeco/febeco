@@ -1,0 +1,116 @@
+From: Febeco Thin-Fork <febeco@localhost>
+Subject: [PATCH] febeco: telemetry strip defaults
+
+Complements args.gn (enable_rlz=false, enable_reporting=false, no Google
+API keys, safe_browsing_mode=0) by defaulting UMA/metrics reporting to off
+in Local State while keeping policy/user opt-in intact.
+---
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 15b46a3..0aa9fc8 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -10,6 +10,7 @@ static_library("browser") {
+   ]
+ 
+   deps = [
++    "//chrome/browser/febeco",
+     "//chrome/common",
+     "//components/prefs",
+   ]
+diff --git a/chrome/browser/febeco/BUILD.gn b/chrome/browser/febeco/BUILD.gn
+new file mode 100644
+index 0000000..951b9d5
+--- /dev/null
++++ b/chrome/browser/febeco/BUILD.gn
+@@ -0,0 +1,19 @@
++# Copyright 2026 Febeco
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++# Febeco thin-fork sources. Keep this target tiny: browser intelligence lives
++# in the Rust core (crates/*), not in Chromium C++.
++source_set("febeco") {
++  sources = [
++    "febeco_privacy_defaults.cc",
++    "febeco_privacy_defaults.h",
++  ]
++
++  deps = [
++    "//base",
++    "//components/metrics",
++    "//components/prefs",
++    "//components/safe_browsing/core/common:safe_browsing_prefs",
++  ]
++}
+diff --git a/chrome/browser/febeco/febeco_privacy_defaults.cc b/chrome/browser/febeco/febeco_privacy_defaults.cc
+new file mode 100644
+index 0000000..2eb89f3
+--- /dev/null
++++ b/chrome/browser/febeco/febeco_privacy_defaults.cc
+@@ -0,0 +1,20 @@
++// Copyright 2026 Febeco
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/febeco/febeco_privacy_defaults.h"
++
++#include "components/metrics/metrics_pref_names.h"
++#include "components/prefs/pref_registry_simple.h"
++
++namespace febeco {
++
++void RegisterPrivacyDefaults(PrefRegistrySimple* registry) {
++  // Upstream registers kMetricsReportingEnabled from
++  // ChromeMetricsServiceClient; only change its default value so policy and
++  // explicit user opt-in keep working.
++  registry->SetDefaultPrefValue(metrics::prefs::kMetricsReportingEnabled,
++                                base::Value(false));
++}
++
++}  // namespace febeco
+diff --git a/chrome/browser/febeco/febeco_privacy_defaults.h b/chrome/browser/febeco/febeco_privacy_defaults.h
+new file mode 100644
+index 0000000..f39c8e6
+--- /dev/null
++++ b/chrome/browser/febeco/febeco_privacy_defaults.h
+@@ -0,0 +1,19 @@
++// Copyright 2026 Febeco
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_FEBECO_FEBECO_PRIVACY_DEFAULTS_H_
++#define CHROME_BROWSER_FEBECO_FEBECO_PRIVACY_DEFAULTS_H_
++
++class PrefRegistrySimple;
++
++namespace febeco {
++
++// Overrides upstream Local State defaults so that UMA/crash reporting,
++// metrics uploads and Google-only background services start disabled.
++// Users can still opt in explicitly from chrome://settings.
++void RegisterPrivacyDefaults(PrefRegistrySimple* registry);
++
++}  // namespace febeco
++
++#endif  // CHROME_BROWSER_FEBECO_FEBECO_PRIVACY_DEFAULTS_H_
+diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
+index 6046b80..c596f81 100644
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -5,6 +5,7 @@
+ 
+ #include "chrome/browser/prefs/browser_prefs.h"
+ 
++#include "chrome/browser/febeco/febeco_privacy_defaults.h"
+ #include "chrome/browser/metrics/chrome_metrics_service_client.h"
+ #include "components/prefs/pref_registry_simple.h"
+ 
+@@ -13,6 +14,8 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
+   // prefs en masse. See RegisterProfilePrefs for per-profile prefs. Please
+   // keep this list alphabetized.
+   ChromeMetricsServiceClient::RegisterPrefs(registry);
++  // Febeco: telemetry off by default (must run after metrics registration).
++  febeco::RegisterPrivacyDefaults(registry);
+ }
+ 
+ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
