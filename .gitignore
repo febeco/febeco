@@ -9,3 +9,6 @@ Thumbs.db
 /site/.wrangler/
 /site/node_modules/
 /tools/
+/.claude/
+/.wrangler/
+__pycache__/

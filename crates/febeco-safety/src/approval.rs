@@ -466,6 +466,204 @@ mod tests {
     }
 
     #[test]
+    fn requested_ticket_verifies_only_after_approval() {
+        let mut gate = ApprovalGate::new(60_000);
+        let ctx = pay_ctx();
+        let t = gate
+            .request_at(&ctx, &classify(&ctx), 1_000)
+            .unwrap()
+            .unwrap();
+        let id = t.ticket_id.clone();
+
+        // Before any human decision the ticket must not authorize the action.
+        assert_eq!(
+            gate.verify_at(&id, &ctx, 1_500),
+            Err(ApprovalError::Pending(id.clone()))
+        );
+        // A failed verify on a pending ticket leaves it pending.
+        assert_eq!(gate.get(&id).unwrap().status, ApprovalStatus::Pending);
+        assert_eq!(gate.pending().len(), 1);
+
+        let decided = gate.decide_at(&id, true, 2_000).unwrap();
+        assert_eq!(decided.status, ApprovalStatus::Approved);
+        assert_eq!(decided.decided_at_ms, Some(2_000));
+        assert!(gate.pending().is_empty());
+
+        assert_eq!(
+            gate.verify_at(&id, &ctx, 2_500),
+            Ok(FirewallDecision::HumanApproved)
+        );
+        assert_eq!(gate.get(&id).unwrap().status, ApprovalStatus::Consumed);
+        assert_eq!(
+            gate.get(&id).unwrap().firewall_decision(),
+            Some(FirewallDecision::HumanApproved)
+        );
+    }
+
+    #[test]
+    fn denied_ticket_never_verifies_and_cannot_be_reapproved() {
+        let mut gate = ApprovalGate::new(60_000);
+        let ctx = pay_ctx();
+        let t = gate.request_at(&ctx, &classify(&ctx), 0).unwrap().unwrap();
+        let id = t.ticket_id.clone();
+
+        gate.decide_at(&id, false, 100).unwrap();
+        assert_eq!(
+            gate.verify_at(&id, &ctx, 200),
+            Err(ApprovalError::Denied(id.clone()))
+        );
+
+        // A later approval attempt is rejected and does not flip the decision.
+        assert_eq!(
+            gate.decide_at(&id, true, 300),
+            Err(ApprovalError::AlreadyDecided(id.clone()))
+        );
+        assert_eq!(
+            gate.decide_at(&id, false, 310),
+            Err(ApprovalError::AlreadyDecided(id.clone()))
+        );
+        let stored = gate.get(&id).unwrap();
+        assert_eq!(stored.status, ApprovalStatus::Denied);
+        assert_eq!(stored.decided_at_ms, Some(100));
+        assert_eq!(
+            stored.firewall_decision(),
+            Some(FirewallDecision::HumanDenied)
+        );
+        assert_eq!(
+            gate.verify_at(&id, &ctx, 400),
+            Err(ApprovalError::Denied(id.clone()))
+        );
+    }
+
+    #[test]
+    fn expired_tickets_fail_verify_and_prune_keeps_valid_ones() {
+        // Time is injected through the *_at methods; nothing sleeps.
+        let mut gate = ApprovalGate::new(1_000);
+        let ctx = pay_ctx();
+        let v = classify(&ctx);
+
+        // Approved, but used only after its TTL.
+        let old = gate.request_at(&ctx, &v, 0).unwrap().unwrap();
+        gate.decide_at(&old.ticket_id, true, 500).unwrap();
+        // Never decided.
+        let stale = gate.request_at(&ctx, &v, 0).unwrap().unwrap();
+        // Still valid at the prune time below.
+        let fresh = gate.request_at(&ctx, &v, 5_000).unwrap().unwrap();
+        // `request_at` itself prunes at 5_000, which is past 2 TTLs for the old ones.
+        assert!(gate.get(&old.ticket_id).is_none());
+        assert!(gate.get(&stale.ticket_id).is_none());
+        assert_eq!(
+            gate.get(&fresh.ticket_id).unwrap().status,
+            ApprovalStatus::Pending
+        );
+
+        let mut gate = ApprovalGate::new(1_000);
+        let old = gate.request_at(&ctx, &v, 0).unwrap().unwrap();
+        gate.decide_at(&old.ticket_id, true, 500).unwrap();
+        let stale = gate.request_at(&ctx, &v, 0).unwrap().unwrap();
+        let approved_fresh = gate.request_at(&ctx, &v, 900).unwrap().unwrap();
+        gate.decide_at(&approved_fresh.ticket_id, true, 950)
+            .unwrap();
+
+        // Expiry is inclusive: at exactly `expires_at_ms` the ticket is no longer valid.
+        assert_eq!(old.expires_at_ms, 1_000);
+        assert_eq!(
+            gate.verify_at(&old.ticket_id, &ctx, 1_000),
+            Err(ApprovalError::Expired(old.ticket_id.clone()))
+        );
+
+        // Within two TTLs prune marks expired tickets but keeps them for inspection.
+        gate.prune(1_500);
+        assert_eq!(
+            gate.get(&stale.ticket_id).unwrap().status,
+            ApprovalStatus::Expired
+        );
+        assert_eq!(
+            gate.get(&old.ticket_id).unwrap().status,
+            ApprovalStatus::Expired
+        );
+        assert_eq!(
+            gate.get(&approved_fresh.ticket_id).unwrap().status,
+            ApprovalStatus::Approved
+        );
+        assert!(gate.pending().is_empty());
+        assert_eq!(
+            gate.verify_at(&stale.ticket_id, &ctx, 1_500),
+            Err(ApprovalError::Expired(stale.ticket_id.clone()))
+        );
+        assert_eq!(
+            gate.decide_at(&stale.ticket_id, true, 1_500),
+            Err(ApprovalError::Expired(stale.ticket_id.clone()))
+        );
+        // The unexpired approved ticket survived prune and still works.
+        assert_eq!(
+            gate.verify_at(&approved_fresh.ticket_id, &ctx, 1_600),
+            Ok(FirewallDecision::HumanApproved)
+        );
+
+        // Past two TTLs the expired tickets are forgotten; a still-valid one stays.
+        let live = gate.request_at(&ctx, &v, 2_500).unwrap().unwrap();
+        gate.prune(3_000);
+        assert!(gate.get(&old.ticket_id).is_none());
+        assert!(gate.get(&stale.ticket_id).is_none());
+        assert_eq!(
+            gate.get(&live.ticket_id).unwrap().status,
+            ApprovalStatus::Pending
+        );
+        assert_eq!(gate.pending().len(), 1);
+        assert_eq!(
+            gate.verify_at(&stale.ticket_id, &ctx, 3_000),
+            Err(ApprovalError::NotFound(stale.ticket_id.clone()))
+        );
+        gate.decide_at(&live.ticket_id, true, 3_100).unwrap();
+        assert_eq!(
+            gate.verify_at(&live.ticket_id, &ctx, 3_200),
+            Ok(FirewallDecision::HumanApproved)
+        );
+    }
+
+    #[test]
+    fn unknown_ticket_is_not_found_everywhere() {
+        let mut gate = ApprovalGate::new(60_000);
+        let ctx = pay_ctx();
+        let real = gate.request_at(&ctx, &classify(&ctx), 0).unwrap().unwrap();
+        let missing = "apr_does_not_exist";
+
+        assert_eq!(
+            gate.verify_at(missing, &ctx, 10),
+            Err(ApprovalError::NotFound(missing.into()))
+        );
+        assert_eq!(
+            gate.decide_at(missing, true, 10),
+            Err(ApprovalError::NotFound(missing.into()))
+        );
+        assert_eq!(
+            gate.decide_at(missing, false, 10),
+            Err(ApprovalError::NotFound(missing.into()))
+        );
+        assert_eq!(
+            gate.approve(missing),
+            Err(ApprovalError::NotFound(missing.into()))
+        );
+        assert_eq!(
+            gate.deny(missing),
+            Err(ApprovalError::NotFound(missing.into()))
+        );
+        assert_eq!(
+            gate.verify(missing, &ctx),
+            Err(ApprovalError::NotFound(missing.into()))
+        );
+        assert!(gate.get(missing).is_none());
+
+        // Lookups for unknown ids do not disturb existing tickets.
+        assert_eq!(gate.pending().len(), 1);
+        assert_eq!(
+            gate.get(&real.ticket_id).unwrap().status,
+            ApprovalStatus::Pending
+        );
+    }
+
+    #[test]
     fn ticket_store_is_bounded() {
         let mut gate = ApprovalGate::new(i64::MAX / 4);
         let ctx = pay_ctx();
