@@ -540,9 +540,284 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// Returns 16 lowercase hex chars of randomness for unpredictable file names.
+/// Prefers `/dev/urandom`; falls back to std's randomly seeded `RandomState`.
+#[cfg(unix)]
+fn random_suffix() -> String {
+    use std::io::Read;
+    let mut buf = [0u8; 8];
+    let from_os = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .is_ok();
+    if !from_os {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        let mut h = RandomState::new().build_hasher();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        h.write_u128(nanos);
+        h.write_u32(std::process::id());
+        buf = h.finish().to_le_bytes();
+    }
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Effective uid of this process (owner of `/proc/self`), without `libc`.
+#[cfg(unix)]
+fn current_uid() -> Result<u32, String> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self")
+        .map(|m| m.uid())
+        .map_err(|e| format!("cannot determine current uid: {e}"))
+}
+
+/// Resolves `dir` and verifies that nobody but `uid` (or root) can replace it
+/// or any entry inside it:
+/// - the path is absolute and canonicalized; no component may be a symlink
+///   when re-checked with `symlink_metadata`;
+/// - every ancestor is a directory owned by root or `uid`, and is either not
+///   group/other-writable or is sticky (like `/tmp`, where others cannot
+///   rename/delete entries they do not own);
+/// - the final directory is owned by exactly `uid` and has no group/other
+///   permission bits at all (mode `0o700`-style), so others cannot even list
+///   or traverse it.
+///
+/// Returns the canonical path, which is the only path that should be used.
+#[cfg(unix)]
+fn verify_private_dir(dir: &Path, uid: u32) -> Result<PathBuf, String> {
+    verify_dir_chain(dir, uid, true)
+}
+
+/// Like [`verify_private_dir`], but the final directory only has to be
+/// *unreplaceable* rather than private: owned by `uid` or root and not
+/// group/other writable (no sticky exemption). Others may read/traverse it
+/// (e.g. a `0755` `$HOME/febeco` created by the downloader under umask 022).
+/// Used for the parent of the helper dir, which is then tightened itself.
+#[cfg(unix)]
+fn verify_unreplaceable_dir(dir: &Path, uid: u32) -> Result<PathBuf, String> {
+    verify_dir_chain(dir, uid, false)
+}
+
+#[cfg(unix)]
+fn verify_dir_chain(dir: &Path, uid: u32, private_final: bool) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if !dir.is_absolute() {
+        return Err(format!("helper dir is not absolute: {}", dir.display()));
+    }
+    let canonical = std::fs::canonicalize(dir)
+        .map_err(|e| format!("resolve helper dir {} failed: {e}", dir.display()))?;
+    let ancestors: Vec<&Path> = canonical.ancestors().collect();
+    // `ancestors()` yields the path itself first and `/` last; walk top-down.
+    for (idx, component) in ancestors.iter().rev().enumerate() {
+        let is_final = idx + 1 == ancestors.len();
+        let shown = component.display();
+        let meta = match std::fs::symlink_metadata(component) {
+            Ok(meta) => meta,
+            Err(e) => return Err(format!("stat {shown}: {e}")),
+        };
+        let mode = meta.permissions().mode();
+        let owner = meta.uid();
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(format!("{shown} is not a plain directory"));
+        }
+        let problem = if is_final && !private_final {
+            if owner != 0 && owner != uid {
+                Some(format!("owned by uid {owner}"))
+            } else if mode & 0o022 != 0 {
+                Some(format!("group/other writable ({mode:o})"))
+            } else {
+                None
+            }
+        } else if is_final {
+            if owner != uid {
+                Some(format!("owned by uid {owner}, not {uid}"))
+            } else if mode & 0o077 != 0 {
+                Some(format!("group/other accessible ({mode:o})"))
+            } else {
+                None
+            }
+        } else if owner != 0 && owner != uid {
+            Some(format!("ancestor owned by uid {owner}"))
+        } else if mode & 0o022 != 0 && mode & 0o1000 == 0 {
+            Some(format!(
+                "ancestor writable by others, not sticky ({mode:o})"
+            ))
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            return Err(format!("unsafe helper dir {shown}: {problem}"));
+        }
+    }
+    Ok(canonical)
+}
+
+/// Per-user directory for the update helper script: `$XDG_RUNTIME_DIR` when it
+/// passes [`verify_private_dir`], otherwise `<febeco data dir>/updates` (only
+/// when `HOME`/`LOCALAPPDATA` is set, so never a `/tmp` based fallback), which
+/// must pass the same check. Never the shared `/tmp`.
+#[cfg(unix)]
+fn helper_script_dir() -> Result<PathBuf, String> {
+    let uid = current_uid()?;
+    let mut xdg_err = None;
+    if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+        match verify_private_dir(Path::new(&runtime), uid) {
+            Ok(dir) => return Ok(dir),
+            Err(e) => xdg_err = Some(e),
+        }
+    }
+    if std::env::var_os("HOME").is_none() && std::env::var_os("LOCALAPPDATA").is_none() {
+        return Err(format!(
+            "no private dir for update helper (XDG_RUNTIME_DIR: {}; HOME unset)",
+            xdg_err.unwrap_or_else(|| "unset".to_owned())
+        ));
+    }
+    prepare_private_subdir(&updates_dir(), uid)
+}
+
+/// Creates (mode 0o700) or tightens `dir` and verifies it is private. Its
+/// parent (e.g. `$HOME/febeco`, possibly `0755` from the downloader) only has
+/// to be unreplaceable by others; it is not required to be private itself.
+#[cfg(unix)]
+fn prepare_private_subdir(dir: &Path, uid: u32) -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    if !dir.is_absolute() {
+        return Err(format!("helper dir is not absolute: {}", dir.display()));
+    }
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| format!("create helper dir failed: {e}"))?;
+    let name = dir
+        .file_name()
+        .ok_or_else(|| format!("helper dir has no name: {}", dir.display()))?;
+    let parent = dir
+        .parent()
+        .ok_or_else(|| format!("helper dir has no parent: {}", dir.display()))?;
+    // Verify the parent chain *before* touching `updates`: once the parent and
+    // all its ancestors are not writable by anyone but us/root, nobody else can
+    // swap `updates` for a symlink between the checks and the chmod below.
+    // The parent itself may be readable by others (e.g. 0755 under umask 022);
+    // only `updates` must be private.
+    let parent = verify_unreplaceable_dir(parent, uid)?;
+    let dir = parent.join(name);
+    tighten_owned_dir(&dir, uid)?;
+    verify_private_dir(&dir, uid)
+}
+
+/// Tightens a pre-existing directory we own (e.g. created by the downloader
+/// with the default umask) to drop group/other bits. Never follows a symlink:
+/// the path is `lstat`ed, opened, and the opened handle must be the same inode
+/// (dev/ino) before `fchmod` is applied to the handle, not the path.
+/// Anything that is not a plain directory owned by `uid` is left untouched
+/// (and rejected later by [`verify_private_dir`]).
+#[cfg(unix)]
+fn tighten_owned_dir(dir: &Path, uid: u32) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Ok(lmeta) = std::fs::symlink_metadata(dir) else {
+        return Ok(());
+    };
+    if lmeta.file_type().is_symlink() || !lmeta.is_dir() || lmeta.uid() != uid {
+        return Ok(());
+    }
+    if lmeta.permissions().mode() & 0o077 == 0 {
+        return Ok(());
+    }
+    let handle = std::fs::File::open(dir)
+        .map_err(|e| format!("open helper dir {} failed: {e}", dir.display()))?;
+    let fmeta = handle
+        .metadata()
+        .map_err(|e| format!("stat helper dir {} failed: {e}", dir.display()))?;
+    if fmeta.dev() != lmeta.dev() || fmeta.ino() != lmeta.ino() || !fmeta.is_dir() {
+        return Err(format!("helper dir {} changed during check", dir.display()));
+    }
+    let mode = fmeta.permissions().mode();
+    handle
+        .set_permissions(std::fs::Permissions::from_mode(mode & 0o7700))
+        .map_err(|e| format!("tighten helper dir {} failed: {e}", dir.display()))
+}
+
+/// Atomically creates the helper script in `dir` with `create_new` + mode 0o700
+/// (O_CREAT|O_EXCL: never follows or overwrites an existing file/symlink).
+/// On a name collision the next candidate name is tried; other errors abort.
+/// The open handle is returned so the caller can run exactly this inode
+/// (via stdin) instead of reopening the path.
+#[cfg(unix)]
+fn create_helper_script_with_names(
+    dir: &Path,
+    script: &str,
+    names: impl IntoIterator<Item = String>,
+) -> Result<(PathBuf, std::fs::File), String> {
+    create_helper_script_with_mode(dir, script, names, 0o700)
+}
+
+/// Like [`create_helper_script_with_names`], but `create_mode` is what is
+/// passed to `open(O_CREAT|O_EXCL)`. The process umask may strip bits from it
+/// (e.g. umask 0o477 drops owner read, so `bash /dev/stdin` could not reopen
+/// the script and the update would silently never run). The mode is therefore
+/// forced to exactly 0o700 on the *open handle* (`fchmod`, never the path)
+/// before anything is written, and verified; on failure the file is removed.
+/// Tests pass a restrictive `create_mode` to simulate a hostile umask.
+#[cfg(unix)]
+fn create_helper_script_with_mode(
+    dir: &Path,
+    script: &str,
+    names: impl IntoIterator<Item = String>,
+    create_mode: u32,
+) -> Result<(PathBuf, std::fs::File), String> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    for name in names {
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(create_mode)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                let mut prepare = || -> Result<(), String> {
+                    file.set_permissions(std::fs::Permissions::from_mode(0o700))
+                        .map_err(|e| format!("set helper mode failed: {e}"))?;
+                    let meta = file
+                        .metadata()
+                        .map_err(|e| format!("stat helper failed: {e}"))?;
+                    let mode = meta.permissions().mode() & 0o7777;
+                    if mode != 0o700 {
+                        return Err(format!("helper mode is {mode:o}, expected 700"));
+                    }
+                    file.write_all(script.as_bytes())
+                        .and_then(|()| file.sync_all())
+                        .map_err(|e| format!("write helper failed: {e}"))
+                };
+                if let Err(e) = prepare() {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(e);
+                }
+                return Ok((path, file));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("create helper failed: {e}")),
+        }
+    }
+    Err("create helper failed: no free file name".to_owned())
+}
+
+#[cfg(unix)]
+fn create_helper_script(dir: &Path, script: &str) -> Result<(PathBuf, std::fs::File), String> {
+    let pid = std::process::id();
+    let make_name = |_: u32| format!("febeco-update-{pid}-{}.sh", random_suffix());
+    create_helper_script_with_names(dir, script, (0..8).map(make_name))
+}
+
 #[cfg(unix)]
 fn spawn_linux_apply_helper(artifact: &Path, plan: &RelaunchPlan) -> Result<(), String> {
-    let helper_path = std::env::temp_dir().join(format!("febeco-update-{}.sh", std::process::id()));
+    let helper_dir = helper_script_dir()?;
     let artifact_q = shell_quote(&artifact.to_string_lossy());
     let is_deb = artifact.extension().and_then(|e| e.to_str()) == Some("deb");
 
@@ -580,36 +855,47 @@ fn spawn_linux_apply_helper(artifact: &Path, plan: &RelaunchPlan) -> Result<(), 
         format!("{home}/.local/bin/febeco-browser")
     };
     let browser_q = shell_quote(&browser_bin);
-    let helper_q = shell_quote(&helper_path.to_string_lossy());
 
+    // The helper is run as `bash /dev/stdin <path>` with stdin = the file handle
+    // we created, so bash reads exactly that inode even if the path were
+    // swapped afterwards. It then detaches stdin and deletes itself via "$1".
     let script = format!(
-        "#!/usr/bin/env bash\nset -u\nfor _ in $(seq 1 40); do\n  kill -0 {pid} 2>/dev/null || break\n  sleep 0.2\ndone\n{install_step}\nnohup {browser_q} {relaunch_args} >/dev/null 2>&1 &\nrm -f {helper_q}\n",
+        "#!/usr/bin/env bash\nexec </dev/null\nset -u\nfor _ in $(seq 1 40); do\n  kill -0 {pid} 2>/dev/null || break\n  sleep 0.2\ndone\n{install_step}\nnohup {browser_q} {relaunch_args} >/dev/null 2>&1 &\nrm -f -- \"$1\"\n",
         pid = plan.daemon_pid
     );
 
-    std::fs::write(&helper_path, script).map_err(|e| format!("write helper failed: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&helper_path, std::fs::Permissions::from_mode(0o700));
-    }
+    let (helper_path, helper_file) = create_helper_script(&helper_dir, &script)?;
+    let fallback_file = match helper_file.try_clone() {
+        Ok(f) => f,
+        Err(e) => {
+            // Never leave the helper (it carries tab URLs) behind on disk.
+            drop(helper_file);
+            let _ = std::fs::remove_file(&helper_path);
+            return Err(format!("dup helper handle failed: {e}"));
+        }
+    };
 
-    std::process::Command::new("setsid")
+    let spawned = std::process::Command::new("setsid")
         .arg("bash")
+        .arg("/dev/stdin")
         .arg(&helper_path)
-        .stdin(Stdio::null())
+        .stdin(Stdio::from(helper_file))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .or_else(|_| {
             std::process::Command::new("bash")
+                .arg("/dev/stdin")
                 .arg(&helper_path)
-                .stdin(Stdio::null())
+                .stdin(Stdio::from(fallback_file))
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
-        })
-        .map_err(|e| format!("spawn apply helper failed: {e}"))?;
+        });
+    if let Err(e) = spawned {
+        let _ = std::fs::remove_file(&helper_path);
+        return Err(format!("spawn apply helper failed: {e}"));
+    }
     Ok(())
 }
 
@@ -766,5 +1052,308 @@ aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa *febeco-0.8.2-l
         );
         assert_eq!(parse_update_request("apply"), Some(UpdateRequest::Restart));
         assert_eq!(parse_update_request("nope"), None);
+    }
+
+    #[cfg(unix)]
+    fn fresh_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "febeco-updater-test-{tag}-{}-{}",
+            std::process::id(),
+            random_suffix()
+        ));
+        std::fs::create_dir(&dir).expect("create test dir");
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_script_is_created_owner_only_with_random_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = fresh_test_dir("perm");
+        let (a, _fa) = create_helper_script(&dir, "echo hi\n").unwrap();
+        let (b, _fb) = create_helper_script(&dir, "echo hi\n").unwrap();
+        assert_ne!(a, b, "names must be randomized");
+        assert!(a.starts_with(&dir));
+        let mode = std::fs::metadata(&a).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "no group/other access: {mode:o}");
+        assert_eq!(mode & 0o700, 0o700, "owner rwx: {mode:o}");
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "echo hi\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_script_never_follows_or_overwrites_existing_paths() {
+        use std::fs::{read_to_string, symlink_metadata, write};
+        use std::os::unix::fs::symlink;
+        let dir = fresh_test_dir("nofollow");
+        let victim = dir.join("victim.txt");
+        write(&victim, "original").unwrap();
+        write(dir.join("taken.sh"), "existing").unwrap();
+        symlink(&victim, dir.join("link.sh")).unwrap();
+        let dangling = dir.join("should-not-exist");
+        symlink(&dangling, dir.join("dangling.sh")).unwrap();
+
+        let names = ["taken.sh", "link.sh", "dangling.sh", "free.sh"];
+        let created = create_helper_script_with_names(&dir, "x", names.map(String::from));
+        assert_eq!(created.map(|(p, _)| p), Ok(dir.join("free.sh")));
+        assert_eq!(read_to_string(&victim).unwrap(), "original");
+        assert_eq!(read_to_string(dir.join("taken.sh")).unwrap(), "existing");
+        let link_meta = symlink_metadata(dir.join("link.sh")).unwrap();
+        assert!(link_meta.file_type().is_symlink());
+        assert!(!dangling.exists());
+
+        // All candidates occupied -> error, nothing touched.
+        let names = ["taken.sh", "link.sh", "dangling.sh"];
+        let res = create_helper_script_with_names(&dir, "x", names.map(String::from));
+        assert!(res.is_err());
+        assert_eq!(read_to_string(&victim).unwrap(), "original");
+        assert!(!dangling.exists());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn private_test_dir(tag: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = fresh_test_dir(tag);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_dir_check_accepts_owned_dir_and_returns_canonical_path() {
+        let uid = current_uid().unwrap();
+        let dir = private_test_dir("okdir");
+        let canonical = std::fs::canonicalize(&dir).unwrap();
+        assert_eq!(verify_private_dir(&dir, uid), Ok(canonical.clone()));
+
+        // A symlink to a good dir resolves to the target; only the target is used.
+        let link_parent = private_test_dir("oklink");
+        let link = link_parent.join("rt");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert_eq!(verify_private_dir(&link, uid), Ok(canonical));
+
+        std::fs::remove_dir_all(&link_parent).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_dir_check_rejects_unsafe_dirs() {
+        fn set_mode(p: &Path, m: u32) {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        }
+        let uid = current_uid().unwrap();
+
+        // Relative path.
+        assert!(verify_private_dir(Path::new("relative/dir"), uid).is_err());
+
+        // Final dir writable by group/other.
+        let dir = private_test_dir("wfinal");
+        set_mode(&dir, 0o777);
+        assert!(verify_private_dir(&dir, uid).is_err());
+        // Final dir readable/traversable by others (e.g. a 0755 XDG_RUNTIME_DIR):
+        // others could list helper names, so it is not "private".
+        for loose in [0o755, 0o750, 0o705, 0o701, 0o710] {
+            set_mode(&dir, loose);
+            assert!(verify_private_dir(&dir, uid).is_err(), "{loose:o}");
+        }
+        set_mode(&dir, 0o700);
+
+        // Final dir owned by someone else (simulated with a different uid).
+        assert!(verify_private_dir(&dir, uid.wrapping_add(1)).is_err());
+
+        // Ancestor writable by others without sticky bit: entries could be swapped.
+        let inner = dir.join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        set_mode(&inner, 0o700);
+        set_mode(&dir, 0o777);
+        assert!(verify_private_dir(&inner, uid).is_err());
+        // Same ancestor with the sticky bit (like /tmp) is acceptable.
+        set_mode(&dir, 0o1777);
+        assert!(verify_private_dir(&inner, uid).is_ok());
+        set_mode(&dir, 0o700);
+
+        // Symlink pointing at an unsafe (world-writable) dir.
+        let open = dir.join("open");
+        std::fs::create_dir(&open).unwrap();
+        set_mode(&open, 0o777);
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&open, &link).unwrap();
+        assert!(verify_private_dir(&link, uid).is_err());
+
+        // Not a directory.
+        let file = dir.join("file");
+        std::fs::write(&file, "x").unwrap();
+        assert!(verify_private_dir(&file, uid).is_err());
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tighten_owned_dir_never_follows_symlinks() {
+        use std::os::unix::fs::PermissionsExt;
+        fn mode_of(p: &Path) -> u32 {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777
+        }
+        let uid = current_uid().unwrap();
+        let dir = private_test_dir("tighten");
+
+        // A loose dir we own is tightened to drop group/other bits.
+        let loose = dir.join("updates");
+        std::fs::create_dir(&loose).unwrap();
+        std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(tighten_owned_dir(&loose, uid), Ok(()));
+        assert_eq!(mode_of(&loose), 0o700);
+
+        // A symlink planted at the path: neither the link target dir nor file
+        // gets its permissions changed.
+        let victim_dir = dir.join("victim_dir");
+        std::fs::create_dir(&victim_dir).unwrap();
+        std::fs::set_permissions(&victim_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let victim_file = dir.join("victim_file");
+        std::fs::write(&victim_file, "x").unwrap();
+        std::fs::set_permissions(&victim_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let link_dir = dir.join("link_dir");
+        let link_file = dir.join("link_file");
+        std::os::unix::fs::symlink(&victim_dir, &link_dir).unwrap();
+        std::os::unix::fs::symlink(&victim_file, &link_file).unwrap();
+        assert_eq!(tighten_owned_dir(&link_dir, uid), Ok(()));
+        assert_eq!(tighten_owned_dir(&link_file, uid), Ok(()));
+        assert_eq!(mode_of(&victim_dir), 0o755);
+        assert_eq!(mode_of(&victim_file), 0o644);
+
+        // A plain file at the path is left untouched.
+        assert_eq!(tighten_owned_dir(&victim_file, uid), Ok(()));
+        assert_eq!(mode_of(&victim_file), 0o644);
+
+        // A dir owned by someone else (simulated uid) is not touched.
+        std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(tighten_owned_dir(&loose, uid.wrapping_add(1)), Ok(()));
+        assert_eq!(mode_of(&loose), 0o755);
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fallback_dir_works_under_0755_parent_from_umask_022() {
+        fn set_mode(p: &Path, m: u32) {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+        }
+        fn mode_of(p: &Path) -> u32 {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777
+        }
+        let uid = current_uid().unwrap();
+        let root = private_test_dir("fallback");
+        // Downloader under umask 022: `$HOME/febeco` and `updates` are 0755.
+        let febeco = root.join("febeco");
+        let updates = febeco.join("updates");
+        std::fs::create_dir_all(&updates).unwrap();
+        set_mode(&febeco, 0o755);
+        set_mode(&updates, 0o755);
+        let got = prepare_private_subdir(&updates, uid).unwrap();
+        assert_eq!(got, std::fs::canonicalize(&updates).unwrap());
+        assert_eq!(mode_of(&updates), 0o700, "updates is tightened");
+        assert_eq!(mode_of(&febeco), 0o755, "parent is left alone");
+
+        // Fresh install: `updates` does not exist yet and is created 0o700.
+        std::fs::remove_dir(&updates).unwrap();
+        prepare_private_subdir(&updates, uid).unwrap();
+        assert_eq!(mode_of(&updates), 0o700);
+
+        // A parent writable by others is still rejected (no sticky exemption),
+        // and `updates` is not touched.
+        set_mode(&updates, 0o755);
+        for bad in [0o775, 0o757, 0o1777] {
+            set_mode(&febeco, bad);
+            assert!(prepare_private_subdir(&updates, uid).is_err(), "{bad:o}");
+            assert_eq!(mode_of(&updates), 0o755);
+        }
+        // A parent owned by someone else (simulated uid) is rejected. Root-owned
+        // dirs are trusted by design, so this only holds when not running as root
+        // (CI containers run as root).
+        set_mode(&febeco, 0o755);
+        if uid != 0 {
+            assert!(verify_unreplaceable_dir(&febeco, uid.wrapping_add(1)).is_err());
+        }
+
+        // `updates` planted as a symlink to another dir: never tightened/used.
+        let victim = root.join("victim");
+        std::fs::create_dir(&victim).unwrap();
+        set_mode(&victim, 0o755);
+        std::fs::remove_dir(&updates).unwrap();
+        std::os::unix::fs::symlink(&victim, &updates).unwrap();
+        assert!(prepare_private_subdir(&updates, uid).is_err());
+        assert_eq!(mode_of(&victim), 0o755);
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_runs_from_its_open_handle_not_the_path() {
+        // Mirrors spawn_linux_apply_helper: bash reads the script via stdin
+        // (the handle we created), so swapping the path afterwards is harmless.
+        let dir = private_test_dir("fdrun");
+        let marker = dir.join("marker");
+        let script = format!(
+            "exec </dev/null\necho ran > {}\nrm -f -- \"$1\"\n",
+            shell_quote(&marker.to_string_lossy())
+        );
+        let (path, file) = create_helper_script(&dir, &script).unwrap();
+        // Attacker-style swap: replace the path with a different script.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "echo hijacked > /dev/null\n").unwrap();
+        let status = std::process::Command::new("bash")
+            .arg("/dev/stdin")
+            .arg(&path)
+            .stdin(Stdio::from(file))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "ran\n");
+        assert!(!path.exists(), "helper removes the path it was given");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_mode_is_forced_to_0700_even_if_umask_strips_owner_bits() {
+        // Simulates a hostile umask (e.g. 0o477/0o777) by creating with a mode
+        // that has no owner bits; the handle must still end up 0o700 so that
+        // `bash /dev/stdin` can reopen it and actually run the script.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = private_test_dir("umask");
+        let marker = dir.join("marker");
+        let script = format!(
+            "exec </dev/null\necho ran > {}\nrm -f -- \"$1\"\n",
+            shell_quote(&marker.to_string_lossy())
+        );
+        for create_mode in [0o000, 0o200, 0o300] {
+            let names = [format!("h-{create_mode:o}.sh")];
+            let (path, file) =
+                create_helper_script_with_mode(&dir, &script, names, create_mode).unwrap();
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(mode, 0o700, "create_mode {create_mode:o}");
+            let status = std::process::Command::new("bash")
+                .arg("/dev/stdin")
+                .arg(&path)
+                .stdin(Stdio::from(file))
+                .status()
+                .unwrap();
+            assert!(status.success(), "create_mode {create_mode:o}");
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), "ran\n");
+            assert!(!path.exists());
+            std::fs::remove_file(&marker).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
